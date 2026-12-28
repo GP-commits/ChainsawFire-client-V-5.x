@@ -74,9 +74,11 @@ void RenderingCore::draw3D()
 {
 	smgr->drawAll();
 	driver->setTransform(video::ETS_WORLD, core::IdentityMatrix);
+	hud->drawXrayTargets(*camera, show_hud);
 	if (!show_hud)
 		return;
-	hud->drawSelectionMesh();
+	if (!client->getEnv().getLocalPlayer()->cheat_xray)
+		hud->drawSelectionMesh();
 	if (draw_wield_tool)
 		camera->drawWieldedTool();
 }
@@ -92,6 +94,7 @@ void RenderingCore::drawHUD()
 		camera->drawNametags();
 		if (mapper && show_minimap)
 			mapper->drawMinimap();
+		hud->drawExploration(camera->getOffset());
 	}
 	guienv->drawAll();
 }
