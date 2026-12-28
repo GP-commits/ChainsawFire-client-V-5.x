@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 */
 
+#include <functional>
 #include "game.h"
 
 #include <iomanip>
@@ -129,7 +130,8 @@ struct TextDestPlayerInventory : public TextDest
 
 struct LocalFormspecHandler : public TextDest
 {
-	LocalFormspecHandler(const std::string &formname)
+	LocalFormspecHandler(const std::string &formname, bool *panel_requested) :
+		pending_panel(panel_requested)
 	{
 		m_formname = formname;
 	}
@@ -143,6 +145,10 @@ struct LocalFormspecHandler : public TextDest
 	void gotText(const StringMap &fields)
 	{
 		if (m_formname == "MT_PAUSE_MENU") {
+			if (pending_panel && fields.count("btn_client_controls")) {
+				*pending_panel = true;
+				return;
+			}
 			if (fields.find("btn_sound") != fields.end()) {
 				g_gamecallback->changeVolume();
 				return;
@@ -185,6 +191,7 @@ struct LocalFormspecHandler : public TextDest
 	}
 
 	Client *m_client = nullptr;
+	bool *pending_panel = nullptr;
 };
 
 /* Form update callback */
@@ -731,7 +738,7 @@ protected:
 
 	void updateCameraDirection(CameraOrientation *cam, float dtime);
 	void updateCameraOrientation(CameraOrientation *cam, float dtime);
-	void updatePlayerControl(const CameraOrientation &cam);
+	void updatePlayerControl(const CameraOrientation &cam, f32 dtime);
 	void step(f32 *dtime);
 	void processClientEvents(CameraOrientation *cam);
 	void updateCamera(u32 busy_time, f32 dtime);
@@ -753,7 +760,8 @@ protected:
 	PointedThing updatePointedThing(
 			const core::line3d<f32> &shootline, bool liquids_pointable,
 			bool look_for_object, const v3s16 &camera_offset);
-	void handlePointingAtNothing(const ItemStack &playerItem);
+	void handlePointingAtNothing(const ItemStack &playerItem,
+		const core::line3d<f32> &shootline);
 	void handlePointingAtNode(const PointedThing &pointed,
 			const ItemStack &selected_item, const ItemStack &hand_item, f32 dtime);
 	void handlePointingAtObject(const PointedThing &pointed, const ItemStack &playeritem,
@@ -801,6 +809,15 @@ private:
 
 	void showDeathFormspec();
 	void showPauseMenu();
+	void showClientControls();
+	void toggleFreecam();
+	void cycleCameraMode();
+	void toggleChestEsp();
+	void toggleNoFall();
+	void toggleSpider();
+	void focusLastDeath();
+	bool pending_panel = false;
+	bool air_place = false;
 
 	// ClientEvent handlers
 	void handleClientEvent_None(ClientEvent *event, CameraOrientation *cam);
@@ -1116,6 +1133,10 @@ void Game::run()
 			break;
 
 		processQueues();
+		if (pending_panel && !isMenuActive() && !m_game_ui->getFormspecGUI()) {
+			pending_panel = false;
+			showClientControls();
+		}
 
 		m_game_ui->clearInfoText();
 		hud->resizeHotbar();
@@ -1128,11 +1149,12 @@ void Game::run()
 				cam_view.camera_yaw) * m_cache_cam_smoothing;
 		cam_view.camera_pitch += (cam_view_target.camera_pitch -
 				cam_view.camera_pitch) * m_cache_cam_smoothing;
-		updatePlayerControl(cam_view);
+		updatePlayerControl(cam_view, dtime);
 		step(&dtime);
 		processClientEvents(&cam_view_target);
 		updateCamera(draw_times.busy_time, dtime);
 		updateSound(dtime);
+		hud->recordExploration();
 		processPlayerInteraction(dtime, m_game_ui->m_flags.show_hud,
 			m_game_ui->m_flags.show_debug);
 		updateFrame(&graph, &stats, dtime, cam_view);
@@ -1391,6 +1413,13 @@ bool Game::createClient(const GameStartData &start_data)
 	player->hurt_tilt_strength = 0;
 
 	hud = new Hud(guienv, client, player, &player->inventory);
+	std::string identity = start_data.address.empty() ?
+			"world:" + start_data.world_spec.path :
+			"server:" + start_data.address + ":" + std::to_string(start_data.socket_port);
+	identity.push_back('\0');
+	identity += start_data.name;
+	if (!hud->openAtlas(identity))
+		errorstream << "Could not open the exploration map database" << std::endl;
 
 	mapper = client->getMinimap();
 
@@ -1860,7 +1889,10 @@ void Game::processKeyInput()
 		if (g_settings->getBool("continuous_forward"))
 			toggleAutoforward();
 	} else if (wasKeyDown(KeyType::INVENTORY)) {
-		openInventory();
+		if (isKeyDown(KeyType::SNEAK))
+			showClientControls();
+		else
+			openInventory();
 	} else if (input->cancelPressed()) {
 #ifdef __ANDROID__
 		m_android_chat_open = false;
@@ -1881,7 +1913,7 @@ void Game::processKeyInput()
 		openConsole(core::clamp(g_settings->getFloat("console_height"), 0.1f, 1.0f));
 	} else if (wasKeyDown(KeyType::FREEMOVE)) {
 		toggleFreeMove();
-	} else if (wasKeyDown(KeyType::JUMP)) {
+	} else if (wasKeyDown(KeyType::JUMP) && !camera->freecamActive()) {
 		toggleFreeMoveAlt();
 	} else if (wasKeyDown(KeyType::PITCHMOVE)) {
 		togglePitchMove();
@@ -1889,13 +1921,34 @@ void Game::processKeyInput()
 		toggleFast();
 	} else if (wasKeyDown(KeyType::NOCLIP)) {
 		toggleNoClip();
-	} else if (input->wasKeyDown(KeyPress("X"))) {
-		toggleXray();
-	} else if (input->wasKeyDown(KeyPress("B"))) {
+	} else if (wasKeyDown(KeyType::XRAY)) {
+		if (isKeyDown(KeyType::SNEAK)) {
+			toggleChestEsp();
+		} else {
+			toggleXray();
+		}
+	} else if (wasKeyDown(KeyType::FULLBRIGHT)) {
 		toggleFullbright();
-	} else if (input->wasKeyDown(KeyPress("G"))) {
+	} else if (wasKeyDown(KeyType::KILLAURA)) {
 		toggleKillaura();
-	} else if (input->wasKeyDown(KeyPress("H"))) {
+	} else if (wasKeyDown(KeyType::EXPLORED_MAP)) {
+		if (isKeyDown(KeyType::SNEAK)) {
+			focusLastDeath();
+		} else {
+			hud->map_open = !hud->map_open;
+			hud->focus_death = false;
+		}
+	} else if (wasKeyDown(KeyType::MARK_CHEST)) {
+		m_game_ui->showStatusText(utf8_to_wide(hud->toggleChestWaypoint(runData.pointed_old)));
+	} else if (wasKeyDown(KeyType::ORE_FILTER)) {
+		m_game_ui->showStatusText(utf8_to_wide(hud->cycleOreFilter()));
+	} else if (wasKeyDown(KeyType::FREECAM)) {
+		toggleFreecam();
+	} else if (wasKeyDown(KeyType::NOFALL)) {
+		toggleNoFall();
+	} else if (wasKeyDown(KeyType::SPIDER)) {
+		toggleSpider();
+	} else if (wasKeyDown(KeyType::DAMAGE)) {
 		toggleDamage();
 #if USE_SOUND
 	} else if (wasKeyDown(KeyType::MUTE)) {
@@ -2180,13 +2233,64 @@ void Game::toggleNoClip()
 	}
 }
 
+void Game::toggleChestEsp()
+{
+	hud->chest_esp = !hud->chest_esp;
+	m_game_ui->showTranslatedStatusText(hud->chest_esp ? "Chest ESP enabled" : "Chest ESP disabled");
+}
+
+void Game::focusLastDeath()
+{
+	if (hud->atlas.has_death) {
+		hud->map_open = true;
+		hud->focus_death = true;
+	} else {
+		m_game_ui->showTranslatedStatusText("No death location saved in this world");
+	}
+}
+
+void Game::cycleCameraMode()
+{
+	auto *cao = client->getEnv().getLocalPlayer()->getCAO();
+	if (!cao || camera->freecamActive())
+		return;
+	camera->toggleCameraMode();
+	cao->updateMeshCulling();
+	cao->setChildrenVisible(camera->getCameraMode() > CAMERA_MODE_FIRST);
+}
+
+void Game::toggleFreecam()
+{
+	LocalPlayer *player = client->getEnv().getLocalPlayer();
+	camera->toggleFreecam(player->getEyePosition());
+	m_game_ui->showTranslatedStatusText(camera->freecamActive() ?
+			"Freecam enabled" : "Freecam disabled");
+	if (auto *cao = player->getCAO()) {
+		cao->updateMeshCulling();
+		cao->setChildrenVisible(camera->freecamActive() || camera->getCameraMode() != CAMERA_MODE_FIRST);
+	}
+}
+
+void Game::toggleNoFall()
+{
+	LocalPlayer *player = client->getEnv().getLocalPlayer();
+	player->nofall = !player->nofall;
+	m_game_ui->showTranslatedStatusText(player->nofall ? "NoFall enabled" : "NoFall disabled");
+}
+
+void Game::toggleSpider()
+{
+	LocalPlayer *player = client->getEnv().getLocalPlayer();
+	player->spider = !player->spider;
+	m_game_ui->showTranslatedStatusText(player->spider ? "Spider enabled" : "Spider disabled");
+}
+
 void Game::toggleXray()
 {
 	LocalPlayer *player = client->getEnv().getLocalPlayer();
 	if (!player) return;
 	player->cheat_xray = !player->cheat_xray;
-	m_game_ui->showTranslatedStatusText(player->cheat_xray ? "X-Ray (Cheat) enabled" : "X-Ray (Cheat) disabled");
-	client->getEnv().getClientMap().expireMeshes();
+	m_game_ui->showTranslatedStatusText(player->cheat_xray ? "Ore and chest X-ray enabled" : "X-ray disabled");
 }
 
 void Game::toggleFullbright()
@@ -2511,7 +2615,7 @@ void Game::updateCameraOrientation(CameraOrientation *cam, float dtime)
 }
 
 
-void Game::updatePlayerControl(const CameraOrientation &cam)
+void Game::updatePlayerControl(const CameraOrientation &cam, f32 dtime)
 {
 	//TimeTaker tt("update player control", NULL, PRECISION_NANO);
 
@@ -2563,14 +2667,25 @@ void Game::updatePlayerControl(const CameraOrientation &cam)
 
 	LocalPlayer *player = client->getEnv().getLocalPlayer();
 
+	if (camera->freecamActive()) {
+		if (device->isWindowActive() && !isMenuActive() && !guienv->hasFocus(gui_chat_console))
+			camera->moveFreecam(control, dtime);
+		control.yaw = player->getYaw();
+		control.pitch = player->getPitch();
+		control.up = control.down = control.left = control.right = false;
+		control.jump = control.sneak = control.aux1 = false;
+		control.sidew_move_joystick_axis = control.forw_move_joystick_axis = 0;
+		keypress_bits &= ~0x7fU;
+	}
+
 	// autojump if set: simulate "jump" key
-	if (player->getAutojump()) {
+	if (!camera->freecamActive() && player->getAutojump()) {
 		control.jump = true;
 		keypress_bits |= 1U << 4;
 	}
 
 	// autoforward if set: simulate "up" key
-	if (player->getPlayerSettings().continuous_forward &&
+	if (!camera->freecamActive() && player->getPlayerSettings().continuous_forward &&
 			client->activeObjectsReceived() && !player->isDead()) {
 		control.up = true;
 		keypress_bits |= 1U << 0;
@@ -2653,6 +2768,9 @@ void Game::handleClientEvent_PlayerForceMove(ClientEvent *event, CameraOrientati
 
 void Game::handleClientEvent_Deathscreen(ClientEvent *event, CameraOrientation *cam)
 {
+	if (!hud->atlas.change(Exploration::DEATH,
+			floatToInt(client->getEnv().getLocalPlayer()->getPosition(), BS)))
+		errorstream << "Could not save last death marker" << std::endl;
 	// If client scripting is enabled, deathscreen is handled by CSM code in
 	// builtin/client/init.lua
 	if (client->modsLoaded())
@@ -2996,19 +3114,8 @@ void Game::updateCamera(u32 busy_time, f32 dtime)
 
 	v3s16 old_camera_offset = camera->getOffset();
 
-	if (wasKeyDown(KeyType::CAMERA_MODE)) {
-		GenericCAO *playercao = player->getCAO();
-
-		// If playercao not loaded, don't change camera
-		if (!playercao)
-			return;
-
-		camera->toggleCameraMode();
-
-		// Make the player visible depending on camera mode.
-		playercao->updateMeshCulling();
-		playercao->setChildrenVisible(camera->getCameraMode() > CAMERA_MODE_FIRST);
-	}
+	if (wasKeyDown(KeyType::CAMERA_MODE))
+		cycleCameraMode();
 
 	float full_punch_interval = playeritem_toolcap.full_punch_interval;
 	float tool_reload_ratio = runData.time_from_last_punch / full_punch_interval;
@@ -3205,7 +3312,7 @@ void Game::processPlayerInteraction(f32 dtime, bool show_hud, bool show_debug)
 		if (wasKeyPressed(KeyType::DIG) && client->modsLoaded())
 			client->getScript()->on_item_use(selected_item, pointed);
 	} else if (wasKeyPressed(KeyType::PLACE)) {
-		handlePointingAtNothing(selected_item);
+		handlePointingAtNothing(selected_item, shootline);
 	}
 
 	runData.pointed_old = pointed;
@@ -3249,6 +3356,11 @@ PointedThing Game::updatePointedThing(
 	RaycastState s(shootline, look_for_object, liquids_pointable);
 	PointedThing result;
 	env.continueRaycast(&s, &result);
+	if (camera->freecamActive() && !simple_singleplayer_mode && result.type != POINTEDTHING_NOTHING) {
+		const v3f eye = env.getLocalPlayer()->getEyePosition();
+		if (eye.getDistanceFromSQ(result.intersection_point) > shootline.getLengthSQ())
+			result = PointedThing();
+	}
 	if (result.type == POINTEDTHING_OBJECT) {
 		hud->pointing_at_object = true;
 
@@ -3321,8 +3433,48 @@ PointedThing Game::updatePointedThing(
 }
 
 
-void Game::handlePointingAtNothing(const ItemStack &playerItem)
+void Game::handlePointingAtNothing(const ItemStack &playerItem,
+		const core::line3d<f32> &shootline)
 {
+	const auto &def = playerItem.getDefinition(itemdef_manager);
+	// Filled buckets are craft items. Let the server's on_place handle the
+	// liquid, protection checks and the returned empty bucket.
+	const bool liquid_bucket = def.type == ITEM_CRAFT &&
+			(def.name == "bucket:bucket_water" || def.name == "bucket:bucket_river_water" ||
+			def.name == "bucket:bucket_lava" || def.name == "mcl_buckets:bucket_water" ||
+			def.name == "mcl_buckets:bucket_river_water" || def.name == "mcl_buckets:bucket_lava");
+	if (air_place && (def.type == ITEM_NODE || liquid_bucket) && !camera->freecamActive() &&
+			client->checkPrivilege("interact") && shootline.getLengthSQ() > 0) {
+		auto *player = client->getEnv().getLocalPlayer();
+		const v3f dir = shootline.getVector().normalize();
+		const f32 distance = std::min(3.0f * BS, shootline.getLength());
+		const v3s16 pos = floatToInt(shootline.start + dir * distance, BS);
+		const v3f center = intToFloat(pos, BS);
+		aabb3f body = player->getCollisionbox();
+		body.MinEdge += player->getPosition();
+		body.MaxEdge += player->getPosition();
+		if (player->getEyePosition().getDistanceFromSQ(center) > shootline.getLengthSQ() ||
+				body.intersectsWithBox(getNodeBox(pos, BS)) ||
+				client->getEnv().getClientMap().getNode(pos).getContent() != CONTENT_AIR)
+			return;
+
+		// Air is buildable_to, so placement replaces the undersurface itself.
+		PointedThing target;
+		target.type = POINTEDTHING_NODE;
+		target.node_undersurface = target.node_real_undersurface = pos;
+		target.intersection_normal = v3s16(0, 1, 0);
+		target.node_abovesurface = pos + target.intersection_normal;
+		target.intersection_point = center + v3f(0, BS * 0.5f, 0);
+		target.distanceSq = shootline.start.getDistanceFromSQ(target.intersection_point);
+		camera->setDigging(1);
+		runData.repeat_place_timer = 0;
+		soundmaker->m_player_rightpunch_sound = SimpleSoundSpec();
+		if (nodePlacement(def, playerItem, pos, target.node_abovesurface, target, nullptr)
+				&& client->modsLoaded())
+			client->getScript()->on_placenode(target, def);
+		return;
+	}
+
 	infostream << "Attempted to place item while pointing at nothing" << std::endl;
 	PointedThing fauxPointed;
 	fauxPointed.type = POINTEDTHING_NOTHING;
@@ -4197,6 +4349,124 @@ void Game::showDeathFormspec()
 	formspec->setFocus("btn_respawn");
 }
 
+namespace {
+struct PanelControl {
+	const char *id;
+	const char *label;
+	std::function<void()> activate;
+	std::function<std::string()> value;
+	bool close;
+};
+
+class ClientPanel : public TextDest {
+public:
+	explicit ClientPanel(FormspecFormSource *source) : source(source) {}
+
+	void toggle(const char *id, const char *label, std::function<void()> action,
+			std::function<bool()> enabled)
+	{
+		add(id, label, action, [enabled]() { return enabled() ? "On" : "Off"; });
+	}
+
+	void add(const char *id, const char *label, std::function<void()> action,
+			std::function<std::string()> value = {}, bool close = false)
+	{
+		controls.push_back({id, label, action, value, close});
+	}
+
+	void refresh()
+	{
+		std::ostringstream form;
+		form << "formspec_version[4]size[15,10.2]bgcolor[#15202BF4;false]"
+			"label[0.5,0.55;ChainsawFire controls]"
+			"button_exit[12.3,0.2;2.2,0.7;done;Done]";
+		const char *sections[] = {"Exploration", "Movement and combat", "Display"};
+		for (unsigned col = 0; col < 3; ++col)
+			form << "label[" << 0.5 + col * 4.9 << ",1.4;" << sections[col] << "]";
+		for (size_t i = 0; i < controls.size(); ++i) {
+			const auto &c = controls[i];
+			std::string caption = c.label;
+			if (c.value)
+				caption += "  " + c.value();
+			str_formspec_escape(caption);
+			form << (c.close ? "button_exit[" : "button[") << 0.4 + (i / 10) * 4.9
+				<< "," << 1.8 + (i % 10) * 0.82 << ";4.6,0.72;" << c.id << ";" << caption << "]";
+		}
+		source->setForm(form.str());
+	}
+
+	void gotText(const StringMap &fields) override
+	{
+		for (const auto &control : controls) {
+			if (fields.count(control.id)) {
+				control.activate();
+				if (!control.close)
+					refresh();
+				return;
+			}
+		}
+	}
+
+private:
+	FormspecFormSource *source;
+	std::vector<PanelControl> controls;
+};
+}
+
+void Game::showClientControls()
+{
+	LocalPlayer *p = client->getEnv().getLocalPlayer();
+	if (!p || !hud || !camera)
+		return;
+	auto *source = new FormspecFormSource("");
+	auto *panel = new ClientPanel(source);
+	const PointedThing target = runData.pointed_old;
+
+	panel->toggle("chests", "Chest ESP", [this]{ toggleChestEsp(); }, [this]{ return hud->chest_esp; });
+	panel->toggle("xray", "Ore and chest X-ray", [this]{ toggleXray(); }, [p]{ return p->cheat_xray; });
+	panel->toggle("bright", "Fullbright", [this]{ toggleFullbright(); }, [p]{ return p->cheat_fullbright; });
+	panel->add("filter", "Cycle ore filter", [this]{ m_game_ui->showStatusText(utf8_to_wide(hud->cycleOreFilter())); },
+			[this]{ return hud->oreFilterLabel(); });
+	panel->add("map", "Explored map", [this]{ hud->map_open = !hud->map_open; hud->focus_death = false; },
+			[this]{ return hud->map_open ? "On" : "Off"; }, true);
+	panel->add("death", "Find last death", [this]{ focusLastDeath(); }, {}, true);
+	panel->add("mark", "Mark / unmark aimed chest", [this, target]{
+		m_game_ui->showStatusText(utf8_to_wide(hud->toggleChestWaypoint(target)));
+	}, {}, true);
+	panel->add("minimap", "Cycle minimap", [this]{ toggleMinimap(false); }, {}, true);
+	panel->add("shape", "Minimap shape", [this]{ toggleMinimap(true); }, {}, true);
+
+	panel->toggle("air_place", "Air Place", [this]{ air_place = !air_place; },
+			[this]{ return air_place; });
+
+	panel->toggle("freecam", "Freecam", [this]{ toggleFreecam(); }, [this]{ return camera->freecamActive(); });
+	panel->toggle("fly", "Fly", [this]{ toggleFreeMove(); }, []{ return g_settings->getBool("free_move"); });
+	panel->toggle("fast", "Fast move", [this]{ toggleFast(); }, []{ return g_settings->getBool("fast_move"); });
+	panel->toggle("noclip", "Noclip", [this]{ toggleNoClip(); }, []{ return g_settings->getBool("noclip"); });
+	panel->toggle("spider", "Spider", [this]{ toggleSpider(); }, [p]{ return p->spider; });
+	panel->toggle("nofall", "NoFall", [this]{ toggleNoFall(); }, [p]{ return p->nofall; });
+	panel->toggle("pitch", "Pitch move", [this]{ togglePitchMove(); }, []{ return g_settings->getBool("pitch_move"); });
+	panel->toggle("aura", "KillAura", [this]{ toggleKillaura(); }, [p]{ return p->cheat_killaura; });
+	panel->toggle("damage", "High Damage", [this]{ toggleDamage(); }, [p]{ return p->cheat_damage; });
+
+	panel->toggle("forward", "Auto-forward", [this]{ toggleAutoforward(); }, []{ return g_settings->getBool("continuous_forward"); });
+
+	panel->add("near", "Decrease range", [this]{ decreaseViewRange(); }, []{ return g_settings->get("viewing_range"); });
+	panel->add("far", "Increase range", [this]{ increaseViewRange(); }, []{ return g_settings->get("viewing_range"); });
+	panel->toggle("fullrange", "Full view range", [this]{ toggleFullViewRange(); }, [this]{ return draw_control->range_all; });
+	panel->toggle("fog", "Fog", [this]{ toggleFog(); }, []{ return g_settings->getBool("enable_fog"); });
+	panel->toggle("hud", "HUD", [this]{ m_game_ui->toggleHud(); }, [this]{ return m_game_ui->m_flags.show_hud; });
+	panel->toggle("chat", "Chat", [this]{ m_game_ui->toggleChat(); }, [this]{ return m_game_ui->m_flags.show_chat; });
+	panel->toggle("cinema", "Cinematic camera", [this]{ toggleCinematic(); }, []{ return g_settings->getBool("cinematic"); });
+	panel->add("camera", "Cycle camera view", [this]{ cycleCameraMode(); }, {}, true);
+
+	panel->refresh();
+	auto *&menu = m_game_ui->updateFormspec("");
+	GUIFormSpecMenu::create(menu, client, &input->joystick, source, panel, "", sound);
+	menu->doPause = simple_singleplayer_mode;
+	menu->setFocus("done");
+}
+
 #define GET_KEY_NAME(KEY) gettext(getKeySetting(#KEY).name())
 void Game::showPauseMenu()
 {
@@ -4254,9 +4524,10 @@ void Game::showPauseMenu()
 	float ypos = simple_singleplayer_mode ? 0.7f : 0.1f;
 	std::ostringstream os;
 
-	os << "formspec_version[1]" << SIZE_TAG
+	os << "formspec_version[1]size[11,7]"
 		<< "button_exit[4," << (ypos++) << ";3,0.5;btn_continue;"
 		<< strgettext("Continue") << "]";
+	os << "button_exit[4," << (ypos++) << ";3,0.5;btn_client_controls;Client controls]";
 
 	if (!simple_singleplayer_mode) {
 		os << "button_exit[4," << (ypos++) << ";3,0.5;btn_change_password;"
@@ -4323,7 +4594,7 @@ void Game::showPauseMenu()
 	/* Note: FormspecFormSource and LocalFormspecHandler  *
 	 * are deleted by guiFormSpecMenu                     */
 	FormspecFormSource *fs_src = new FormspecFormSource(os.str());
-	LocalFormspecHandler *txt_dst = new LocalFormspecHandler("MT_PAUSE_MENU");
+	LocalFormspecHandler *txt_dst = new LocalFormspecHandler("MT_PAUSE_MENU", &pending_panel);
 
 	auto *&formspec = m_game_ui->getFormspecGUI();
 	GUIFormSpecMenu::create(formspec, client, &input->joystick,

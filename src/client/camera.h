@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "util/Optional.h"
 
 class LocalPlayer;
+struct PlayerControl;
 struct MapDrawControl;
 class Client;
 class WieldMeshSceneNode;
@@ -180,8 +181,12 @@ public:
 	//read the current camera mode
 	inline CameraMode getCameraMode()
 	{
-		return m_camera_mode;
+		return m_freecam ? CAMERA_MODE_FIRST : m_camera_mode;
 	}
+
+	bool freecamActive() const { return m_freecam; }
+	void toggleFreecam(const v3f &eye);
+	void moveFreecam(const PlayerControl &control, f32 dtime);
 
 	Nametag *addNametag(scene::ISceneNode *parent_node,
 		const std::string &text, video::SColor textcolor,
@@ -258,6 +263,10 @@ private:
 	f32 m_wield_change_timer = 0.125f;
 	ItemStack m_wield_item_next;
 
+	bool m_freecam = false;
+	v3f m_freecam_position;
+	f32 m_freecam_yaw = 0;
+	f32 m_freecam_pitch = 0;
 	CameraMode m_camera_mode = CAMERA_MODE_FIRST;
 
 	f32 m_cache_fall_bobbing_amount;

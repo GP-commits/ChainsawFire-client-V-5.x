@@ -65,6 +65,8 @@ public:
 	bool cheat_fullbright = false;
 	bool cheat_killaura = false;
 	bool cheat_damage = false;
+	bool nofall = false;
+	bool spider = false;
 	bool cheat_fly = false;
 	bool cheat_noclip = false;
 	bool cheat_speed = false;

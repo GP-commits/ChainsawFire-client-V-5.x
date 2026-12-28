@@ -53,6 +53,16 @@ void KeyCache::populate()
 	key[KeyType::PITCHMOVE] = getKeySetting("keymap_pitchmove");
 	key[KeyType::FASTMOVE] = getKeySetting("keymap_fastmove");
 	key[KeyType::NOCLIP] = getKeySetting("keymap_noclip");
+	key[KeyType::XRAY] = getKeySetting("keymap_xray");
+	key[KeyType::FULLBRIGHT] = getKeySetting("keymap_fullbright");
+	key[KeyType::KILLAURA] = getKeySetting("keymap_killaura");
+	key[KeyType::NOFALL] = getKeySetting("keymap_nofall");
+	key[KeyType::EXPLORED_MAP] = getKeySetting("keymap_explored_map");
+	key[KeyType::MARK_CHEST] = getKeySetting("keymap_mark_chest");
+	key[KeyType::ORE_FILTER] = getKeySetting("keymap_ore_filter");
+	key[KeyType::FREECAM] = getKeySetting("keymap_freecam");
+	key[KeyType::SPIDER] = getKeySetting("keymap_spider");
+	key[KeyType::DAMAGE] = getKeySetting("keymap_damage");
 	key[KeyType::HOTBAR_PREV] = getKeySetting("keymap_hotbar_previous");
 	key[KeyType::HOTBAR_NEXT] = getKeySetting("keymap_hotbar_next");
 	key[KeyType::MUTE] = getKeySetting("keymap_mute");

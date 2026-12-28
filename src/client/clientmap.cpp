@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "clientmap.h"
+#include "localplayer.h"
 #include "client.h"
 #include "mapblock_mesh.h"
 #include <IMaterialRenderer.h>
@@ -107,7 +108,8 @@ MapSector * ClientMap::emergeSector(v2s16 p2d)
 
 void ClientMap::OnRegisterSceneNode()
 {
-	if(IsVisible)
+	const LocalPlayer *player = m_client->getEnv().getLocalPlayer();
+	if (IsVisible && !(player && player->cheat_xray))
 	{
 		SceneManager->registerNodeForRendering(this, scene::ESNRP_SOLID);
 		SceneManager->registerNodeForRendering(this, scene::ESNRP_TRANSPARENT);
@@ -575,6 +577,10 @@ int ClientMap::getBackgroundBrightness(float max_d, u32 daylight_factor,
 
 void ClientMap::renderPostFx(CameraMode cam_mode)
 {
+	const LocalPlayer *player = m_client->getEnv().getLocalPlayer();
+	if (player && player->cheat_xray)
+		return;
+
 	// Sadly ISceneManager has no "post effects" render pass, in that case we
 	// could just register for that and handle it in renderMap().
 

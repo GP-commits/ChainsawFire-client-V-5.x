@@ -21,6 +21,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client/hud.h"
 #include <cmath>
+#include <algorithm>
+#include "util/pointedthing.h"
+#include "client/clientmap.h"
 #include "settings.h"
 #include "util/numeric.h"
 #include "log.h"
@@ -141,6 +144,10 @@ Hud::Hud(gui::IGUIEnvironment *guienv, Client *client, LocalPlayer *player,
 
 Hud::~Hud()
 {
+	if (!m_chest_changes.empty())
+		atlas.saveDetectedChests(m_chest_changes);
+	if (m_ore_cube)
+		m_ore_cube->drop();
 	if (m_selection_mesh)
 		m_selection_mesh->drop();
 }
@@ -817,6 +824,402 @@ void Hud::setSelectionPos(const v3f &pos, const v3s16 &camera_offset)
 	m_camera_offset = camera_offset;
 	m_selection_pos = pos;
 	m_selection_pos_with_offset = pos - intToFloat(camera_offset, BS);
+}
+
+// Recognize game-defined ore groups and common Minetest/MineClone node names.
+enum TargetType : s8 { UNKNOWN = -1, OTHER, ORE, CHEST };
+
+static TargetType classifyTarget(const ContentFeatures &features)
+{
+	const std::string name = features.name.substr(features.name.find(':') + 1);
+	// Match the complete word in chest_locked, ender_chest, chest_left, etc.
+	if (features.getGroup("chest") > 0 ||
+			("_" + name + "_").find("_chest_") != std::string::npos)
+		return CHEST;
+	return features.getGroup("ore") > 0 || features.getGroup("mineral") > 0 ||
+			name.find("ore_") == 0 || name.find("_ore_") != std::string::npos ||
+			(name.size() >= 4 && name.compare(name.size() - 4, 4, "_ore") == 0) ||
+			name.find("stone_with_") == 0 || name.find("deepslate_with_") == 0 ? ORE : OTHER;
+}
+
+static video::SColor oreColor(const std::string &name)
+{
+	struct OreColor { const char *mineral; u32 rgb; };
+	static const OreColor colors[] = {
+		{"diamond", 0x41eeff}, {"mese", 0xffeb40}, {"gold", 0xffbd34},
+		{"iron", 0xeab9a2}, {"copper", 0xf18651}, {"coal", 0x9ba4b6},
+		{"tin", 0xc4e7ef}, {"emerald", 0x48ed89}, {"redstone", 0xff4545},
+		{"lapis", 0x477eff}, {"mithril", 0x9385ff}
+	};
+	for (const auto &entry : colors)
+		if (name.find(entry.mineral) != std::string::npos)
+			return video::SColor(0xff000000 | entry.rgb);
+	u32 hash = 2166136261u;
+	for (unsigned char c : name)
+		hash = (hash ^ c) * 16777619u;
+	return video::SColor(0xff000000 | ((hash & 0xbfbfbf) | 0x404040));
+}
+
+std::string Hud::cycleOreFilter()
+{
+	refreshXrayTargets(floatToInt(player->getPosition(), BS));
+	auto next = m_seen_ores.upper_bound(m_ore_filter);
+	m_ore_filter = next == m_seen_ores.end() ? "" : *next;
+	m_ore_scan_ready = false;
+	return "Ore filter: " + (m_ore_filter.empty() ? std::string("all") : m_ore_filter);
+}
+
+std::string Hud::toggleChestWaypoint(const PointedThing &pointed)
+{
+	if (pointed.type != POINTEDTHING_NODE)
+		return "Aim at a chest to mark it";
+	v3s16 pos = pointed.node_undersurface;
+	bool remove = atlas.chests.count(pos);
+	if (!remove && classifyTarget(client->ndef()->get(client->getEnv().getMap().getNode(pos))) != CHEST)
+		return "Aim at a chest to mark it";
+	if (!atlas.change(Exploration::CHEST, pos, 0, remove))
+		return "Could not save chest waypoint";
+	return remove ? "Chest waypoint removed" : "Chest waypoint saved";
+}
+
+void Hud::recordExploration()
+{
+	u32 now = porting::getTimeMs();
+	if (now - m_last_map_sample < 900)
+		return;
+	m_last_map_sample = now;
+	v3s16 p = floatToInt(player->getPosition(), BS);
+	ClientMap &map = client->getEnv().getClientMap();
+	std::map<v3s16, u32> changes;
+	// Four-node tiles sampled near the player's feet, including cave floors.
+	int cx = (int)std::floor(p.X / 4.0), cz = (int)std::floor(p.Z / 4.0);
+	for (int x = cx - 1; x <= cx + 1; ++x)
+	for (int z = cz - 1; z <= cz + 1; ++z) {
+		const v3s16 tile(x, 0, z);
+		for (int y = p.Y; y >= p.Y - 8; --y) {
+			MapNode node = map.getNode(v3s16(4*x + 2, y, 4*z + 2));
+			if (node.getContent() == CONTENT_IGNORE)
+				break;
+			if (node.getContent() == CONTENT_AIR)
+				continue;
+			const ContentFeatures &f = client->ndef()->get(node);
+			video::SColor color = f.minimap_color;
+			if (!color.getAlpha())
+				color = f.isLiquid() ? video::SColor(0xff4285ae) : video::SColor(0xff839575);
+			color.setAlpha(255);
+			auto old = atlas.tiles.find(tile);
+			if (old == atlas.tiles.end() || old->second != color.color)
+				changes[tile] = color.color;
+			break;
+		}
+	}
+	if (!changes.empty())
+		atlas.saveTiles(changes);
+}
+
+void Hud::drawExploration(const v3s16 &offset)
+{
+	auto *font = g_fontengine->getFont();
+	auto text = [&](const std::wstring &s, int x, int y, u32 color) {
+		font->draw(s.c_str(), core::rect<s32>(x,y,x+500,y+40), video::SColor(color));
+	};
+	v3s16 here = floatToInt(player->getPosition(), BS);
+	auto marker = [&](v3s16 p, const wchar_t *name, u32 color) {
+		HudElement e{};
+		e.world_pos = intToFloat(p, 1);
+		v2s32 xy;
+		if (calculateScreenPos(offset, &e, &xy) && xy.X >= 0 && xy.Y >= 0 &&
+				xy.X < (s32)m_screensize.X && xy.Y < (s32)m_screensize.Y) {
+			int dist = (int)intToFloat(p,1).getDistanceFrom(intToFloat(here,1));
+			text(std::wstring(name) + L" " + std::to_wstring(dist) + L"m", xy.X, xy.Y, color);
+		}
+	};
+	if (!map_open) {
+		if (chest_esp || player->cheat_xray)
+			for (const auto &p : m_chest_targets)
+				if (!atlas.chests.count(p))
+					marker(p, L"Chest", 0xffff65d1);
+		for (auto p : atlas.chests)
+			marker(p, L"Chest", 0xffff65d1);
+		if (atlas.has_death)
+			marker(atlas.death, L"Last death", 0xffff625b);
+		return;
+	}
+
+	const int side = std::min<int>(m_screensize.X-16, m_screensize.Y-64);
+	if (side < 48)
+		return;
+	const int left = ((int)m_screensize.X-side)/2, top = ((int)m_screensize.Y-side)/2;
+	int minx = here.X, maxx = here.X, minz = here.Z, maxz = here.Z;
+	auto include = [&](int x,int z) {
+		minx = std::min(minx,x); maxx = std::max(maxx,x);
+		minz = std::min(minz,z); maxz = std::max(maxz,z);
+	};
+	if (focus_death && atlas.has_death) {
+		minx = atlas.death.X - 64;
+		maxx = atlas.death.X + 64;
+		minz = atlas.death.Z - 64;
+		maxz = atlas.death.Z + 64;
+	} else {
+		for (const auto &tile : atlas.tiles) {
+			include(4*tile.first.X,4*tile.first.Z);
+			include(4*tile.first.X+4,4*tile.first.Z+4);
+		}
+		for (auto p : atlas.chests) include(p.X,p.Z);
+		if (chest_esp || player->cheat_xray)
+			for (const auto &p : m_chest_targets) include(p.X,p.Z);
+		if (atlas.has_death) include(atlas.death.X,atlas.death.Z);
+	}
+	const float scale = (side-16.f)/std::max(32,std::max(maxx-minx,maxz-minz));
+	auto pixel = [&](int x,int z) {
+		return v2s32(left+side/2+(x-(minx+maxx)*0.5f)*scale,
+			top+side/2-(z-(minz+maxz)*0.5f)*scale);
+	};
+	driver->draw2DRectangle(video::SColor(0xf5161e28),core::rect<s32>(left,top-24,left+side,top+side+24));
+	const core::rect<s32> clip(left, top, left+side, top+side);
+	for (const auto &tile : atlas.tiles) {
+		const v2s32 a = pixel(4*tile.first.X,4*tile.first.Z+4);
+		const v2s32 b = pixel(4*tile.first.X+4,4*tile.first.Z);
+		driver->draw2DRectangle(video::SColor(tile.second),core::rect<s32>(a.X,a.Y,std::max(a.X+1,b.X),std::max(a.Y+1,b.Y)), &clip);
+	}
+	auto dot = [&](v3s16 p,u32 color,int radius) {
+		v2s32 xy = pixel(p.X,p.Z);
+		driver->draw2DRectangle(video::SColor(color),core::rect<s32>(xy.X-radius,xy.Y-radius,xy.X+radius+1,xy.Y+radius+1), &clip);
+	};
+	for (auto p : atlas.chests) dot(p,0xffff65d1,3);
+	if (chest_esp || player->cheat_xray)
+		for (const auto &p : m_chest_targets) dot(p,0xffff65d1,3);
+	if (atlas.has_death) {
+		dot(atlas.death,0xff30191b,7);
+		dot(atlas.death,0xffff625b,5);
+	}
+	dot(here,0xffffffff,2);
+	if (focus_death && atlas.has_death) {
+		const auto &p = atlas.death;
+		text(L"Last death  (" + std::to_wstring(p.X) + L", " + std::to_wstring(p.Y)
+				+ L", " + std::to_wstring(p.Z) + L")", left+4,top-23,0xffffffff);
+	} else {
+		text(L"Explored map  |  North up",left+4,top-23,0xffffffff);
+	}
+	text(L"White: you    Pink: chest    Red: last death",left+4,top+side,0xffdfebfa);
+}
+
+namespace {
+constexpr int chest_range = 20000;
+
+bool inChestRange(const v3s16 &pos, const v3s16 &center, int radius)
+{
+	const s64 dx = int(pos.X) - center.X;
+	const s64 dy = int(pos.Y) - center.Y;
+	const s64 dz = int(pos.Z) - center.Z;
+	return dx*dx + dy*dy + dz*dz <= radius*radius;
+}
+}
+
+void Hud::scanLoadedChests(const v3s16 &center, u32 now)
+{
+	ClientMap &map = client->getEnv().getClientMap();
+	if (m_chest_scan_blocks.empty() &&
+			(!m_ore_scan_ready || now - m_last_chest_pass >= 1000)) {
+		map.getLoadedBlockPositions(m_chest_scan_blocks);
+		m_last_chest_pass = now;
+	}
+
+	const auto *defs = client->getNodeDefManager();
+	for (int batch = 0; batch < 24 && !m_chest_scan_blocks.empty(); ++batch) {
+		const v3s16 bp = m_chest_scan_blocks.back();
+		m_chest_scan_blocks.pop_back();
+		const v3s16 origin = bp * MAP_BLOCKSIZE;
+		// Include blocks intersecting the edge of the sphere.
+		if (!inChestRange(origin, center, chest_range + 2 * MAP_BLOCKSIZE))
+			continue;
+		MapBlock *block = map.getBlockNoCreateNoEx(bp);
+		if (!block || block->isDummy())
+			continue;
+		const MapNode *nodes = block->getData();
+		for (int i = 0; i < MAP_BLOCKSIZE * MAP_BLOCKSIZE * MAP_BLOCKSIZE; ++i) {
+			const content_t id = nodes[i].getContent();
+			if (m_target_types.size() <= id)
+				m_target_types.resize(size_t(id) + 1, UNKNOWN);
+			if (m_target_types[id] == UNKNOWN)
+				m_target_types[id] = classifyTarget(defs->get(id));
+			if (m_target_types[id] == CHEST) {
+				const v3s16 pos = origin + v3s16(i % MAP_BLOCKSIZE,
+						i / MAP_BLOCKSIZE % MAP_BLOCKSIZE, i / (MAP_BLOCKSIZE * MAP_BLOCKSIZE));
+				if (inChestRange(pos, center, chest_range))
+					rememberChest(pos);
+			}
+		}
+	}
+}
+
+void Hud::refreshXrayTargets(const v3s16 &center)
+{
+	constexpr int radius = 16;
+	ClientMap &map = client->getEnv().getClientMap();
+	const NodeDefManager *defs = client->getNodeDefManager();
+	m_ore_targets.clear();
+	for (int z = -radius; z <= radius; ++z)
+	for (int y = -radius; y <= radius; ++y)
+	for (int x = -radius; x <= radius; ++x) {
+		if (x*x + y*y + z*z > radius*radius)
+			continue;
+		v3s16 pos = center + v3s16(x, y, z);
+		content_t id = map.getNode(pos).getContent();
+		if (id == CONTENT_IGNORE || id == CONTENT_AIR)
+			continue;
+		if (m_target_types.size() <= id)
+			m_target_types.resize(size_t(id) + 1, UNKNOWN);
+		if (m_target_types[id] == UNKNOWN)
+			m_target_types[id] = classifyTarget(defs->get(id));
+		if (m_target_types[id] == CHEST)
+			rememberChest(pos);
+		else if (m_target_types[id] == ORE) {
+			const std::string &name = defs->get(id).name;
+			m_seen_ores.insert(name);
+			if (m_ore_filter.empty() || name == m_ore_filter)
+				m_ore_targets.push_back(pos);
+		}
+	}
+
+	auto nearest = [&center](const v3s16 &a, const v3s16 &b) {
+		return (a - center).getLengthSQ() < (b - center).getLengthSQ();
+	};
+	const size_t count = std::min<size_t>(32, m_ore_targets.size());
+	std::partial_sort(m_ore_targets.begin(), m_ore_targets.begin() + count, m_ore_targets.end(), nearest);
+	m_ore_targets.resize(count);
+
+}
+
+void Hud::rememberChest(const v3s16 &pos)
+{
+	if (m_detected_chests.insert(pos).second)
+		m_chest_changes[pos] = true;
+}
+
+void Hud::refreshChestTargets(const v3s16 &center)
+{
+	ClientMap &map = client->getEnv().getClientMap();
+	const auto *defs = client->getNodeDefManager();
+	m_chest_targets.clear();
+	for (auto it = m_detected_chests.begin(); it != m_detected_chests.end();) {
+		if (!inChestRange(*it, center, chest_range)) {
+			++it;
+			continue;
+		}
+		const content_t id = map.getNode(*it).getContent();
+		if (id != CONTENT_IGNORE && classifyTarget(defs->get(id)) != CHEST) {
+			m_chest_changes[*it] = false;
+			it = m_detected_chests.erase(it);
+		} else {
+			m_chest_targets.push_back(*it++);
+		}
+	}
+	if (!m_chest_changes.empty() && atlas.saveDetectedChests(m_chest_changes))
+		m_chest_changes.clear();
+}
+
+void Hud::drawOreBlocks(const v3f &offset)
+{
+	if (m_ore_targets.empty())
+		return;
+	if (!m_ore_cube)
+		m_ore_cube = createCubeMesh(v3f(BS, BS, BS));
+
+	ClientMap &map = client->getEnv().getClientMap();
+	const NodeDefManager *defs = client->getNodeDefManager();
+	video::SMaterial material;
+	material.Lighting = false;
+	material.FogEnable = false;
+	material.TextureLayer[0].BilinearFilter = false;
+	for (const v3s16 &pos : m_ore_targets) {
+		const MapNode node = map.getNode(pos);
+		const content_t id = node.getContent();
+		// A block may be mined or unloaded between scans.
+		if (id >= m_target_types.size() || m_target_types[id] != ORE)
+			continue;
+		const ContentFeatures &features = defs->get(id);
+		video::SColor tint;
+		node.getColor(features, &tint);
+		core::matrix4 transform;
+		transform.setTranslation(intToFloat(pos, BS) - offset);
+		driver->setTransform(video::ETS_WORLD, transform);
+		for (u32 face = 0; face < 6; ++face) {
+			auto *buffer = m_ore_cube->getMeshBuffer(face);
+			for (const auto &layer : features.tiles[face].layers) {
+				auto *texture = layer.texture;
+				if (layer.frames && !layer.frames->empty() && layer.animation_frame_length_ms) {
+					const size_t frame = porting::getTimeMs() / layer.animation_frame_length_ms;
+					texture = (*layer.frames)[frame % layer.frames->size()].texture;
+				}
+				if (!texture)
+					continue;
+				layer.applyMaterialOptions(material);
+				material.setTexture(0, texture);
+				setMeshBufferColor(buffer, layer.has_color ? layer.color : tint);
+				driver->setMaterial(material);
+				driver->drawMeshBuffer(buffer);
+			}
+		}
+	}
+	driver->setTransform(video::ETS_WORLD, core::IdentityMatrix);
+}
+
+void Hud::drawXrayTargets(Camera &camera, bool show_tracers)
+{
+	if (!player->cheat_xray && !chest_esp) {
+		m_ore_scan_ready = false;
+		return;
+	}
+	u32 now = porting::getTimeMs();
+	scanLoadedChests(floatToInt(player->getPosition(), BS), now);
+	if (!m_ore_scan_ready || now - m_last_ore_scan >= 250) {
+		const auto center = floatToInt(player->getPosition(), BS);
+		if (player->cheat_xray)
+			refreshXrayTargets(center);
+		refreshChestTargets(center);
+		m_last_ore_scan = now;
+		m_ore_scan_ready = true;
+	}
+
+	const v3f offset = intToFloat(camera.getOffset(), BS);
+	if (player->cheat_xray)
+		drawOreBlocks(offset);
+	if (!show_tracers)
+		return;
+	v3f origin = player->getEyePosition() - offset - v3f(0, 0.35f * BS, 0);
+	if (camera.getCameraMode() == CAMERA_MODE_FIRST)
+		origin = camera.getCameraNode()->getAbsolutePosition() +
+				camera.getDirection() * BS - v3f(0, 0.22f * BS, 0);
+	video::SMaterial material;
+	material.Lighting = false;
+	material.FogEnable = false;
+	material.ZBuffer = video::ECFN_ALWAYS;
+	material.ZWriteEnable = false;
+	driver->setMaterial(material);
+	const v3f half(BS * 0.5f, BS * 0.5f, BS * 0.5f);
+	auto drawTargets = [&](const std::vector<v3s16> &targets, video::SColor line,
+			video::SColor outline) {
+		for (const v3s16 &pos : targets) {
+			const v3f target = intToFloat(pos, BS) - offset;
+			driver->draw3DLine(origin, target, line);
+			driver->draw3DBox(aabb3f(target - half, target + half), outline);
+		}
+	};
+	if (player->cheat_xray) {
+		for (const v3s16 &pos : m_ore_targets) {
+			const MapNode node = client->getEnv().getMap().getNode(pos);
+			const content_t id = node.getContent();
+			if (id >= m_target_types.size() || m_target_types[id] != ORE)
+				continue;
+			const auto color = oreColor(client->ndef()->get(id).name);
+			const v3f target = intToFloat(pos, BS) - offset;
+			driver->draw3DLine(origin, target, color);
+			driver->draw3DBox(aabb3f(target - half, target + half), color);
+		}
+	}
+	const video::SColor chest_color(255, 255, 65, 200);
+	drawTargets(m_chest_targets, chest_color, chest_color);
 }
 
 void Hud::drawSelectionMesh()

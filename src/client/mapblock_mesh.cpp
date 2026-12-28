@@ -803,15 +803,6 @@ static void getTileInfo(
 			&equivalent, ndef);
 
 	LocalPlayer *player = data->m_client->getEnv().getLocalPlayer();
-	if (player && player->cheat_xray) {
-		if (n0.getContent() != CONTENT_AIR && n0.getContent() != CONTENT_IGNORE) {
-			mf = 1;
-			equivalent = false;
-		} else if (n1.getContent() != CONTENT_AIR && n1.getContent() != CONTENT_IGNORE) {
-			mf = 2;
-			equivalent = false;
-		}
-	}
 
 	if (mf == 0) {
 		makes_face = false;

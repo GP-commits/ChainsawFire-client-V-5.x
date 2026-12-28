@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "irrlichttypes_extrabloated.h"
 #include "map.h"
+#include "mapsector.h"
 #include "camera.h"
 #include <set>
 #include <map>
@@ -73,6 +74,18 @@ public:
 	);
 
 	virtual ~ClientMap() = default;
+
+	// Snapshot positions because the map can unload blocks between scan batches.
+	void getLoadedBlockPositions(std::vector<v3s16> &positions) const
+	{
+		MapBlockVect blocks;
+		for (const auto &sector : m_sectors) {
+			blocks.clear();
+			sector.second->getBlocks(blocks);
+			for (MapBlock *block : blocks)
+				positions.push_back(block->getPos());
+		}
+	}
 
 	s32 mapType() const
 	{

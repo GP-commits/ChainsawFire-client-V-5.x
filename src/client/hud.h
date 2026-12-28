@@ -21,6 +21,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #pragma once
 
 #include <vector>
+#include "exploration.h"
+struct PointedThing;
 #include <IGUIFont.h>
 #include "irr_aabb3d.h"
 #include "../hud.h"
@@ -31,6 +33,8 @@ class Inventory;
 class InventoryList;
 class LocalPlayer;
 struct ItemStack;
+
+class Camera;
 
 class Hud
 {
@@ -59,10 +63,19 @@ public:
 			Inventory *inventory);
 	~Hud();
 
+	Exploration atlas;
+	bool openAtlas(const std::string &identity) { return atlas.open(identity, m_detected_chests); }
+	bool map_open = false;
+	void recordExploration();
+	void drawExploration(const v3s16 &offset);
+	std::string toggleChestWaypoint(const PointedThing &pointed);
+	std::string cycleOreFilter();
+	std::string oreFilterLabel() const { return m_ore_filter.empty() ? "all" : m_ore_filter; }
 	void drawHotbar(u16 playeritem);
 	void resizeHotbar();
 	void drawCrosshair();
 	void drawSelectionMesh();
+	void drawXrayTargets(Camera &camera, bool show_tracers);
 	void updateSelectionMesh(const v3s16 &camera_offset);
 
 	std::vector<aabb3f> *getSelectionBoxes() { return &m_selection_boxes; }
@@ -112,6 +125,18 @@ private:
 	s32 m_padding; // Takes hud_scaling into account, updated by resizeHotbar()
 	video::SColor hbar_colors[4];
 
+	scene::IAnimatedMesh *m_ore_cube = nullptr;
+	void drawOreBlocks(const v3f &offset);
+	void refreshXrayTargets(const v3s16 &center);
+	std::vector<v3s16> m_ore_targets;
+	std::vector<v3s16> m_chest_targets;
+	std::vector<s8> m_target_types;
+	std::set<std::string> m_seen_ores;
+	std::string m_ore_filter;
+	u32 m_last_map_sample = 0;
+	u32 m_last_ore_scan = 0;
+	bool m_ore_scan_ready = false;
+
 	std::vector<aabb3f> m_selection_boxes;
 	std::vector<aabb3f> m_halo_boxes;
 	v3f m_selection_pos;
@@ -131,6 +156,17 @@ private:
 		HIGHLIGHT_HALO,
 		HIGHLIGHT_NONE
 	} m_mode;
+
+	void scanLoadedChests(const v3s16 &center, u32 now);
+	std::vector<v3s16> m_chest_scan_blocks;
+	std::set<v3s16> m_detected_chests;
+	u32 m_last_chest_pass = 0;
+	std::map<v3s16, bool> m_chest_changes;
+	void refreshChestTargets(const v3s16 &center);
+	void rememberChest(const v3s16 &pos);
+public:
+	bool chest_esp = false;
+	bool focus_death = false;
 };
 
 enum ItemRotationKind

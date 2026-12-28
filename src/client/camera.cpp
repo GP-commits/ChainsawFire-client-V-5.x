@@ -330,6 +330,35 @@ void Camera::addArmInertia(f32 player_yaw)
 	}
 }
 
+void Camera::toggleFreecam(const v3f &eye)
+{
+	m_freecam = !m_freecam;
+	if (m_freecam)
+		m_freecam_position = eye;
+}
+
+void Camera::moveFreecam(const PlayerControl &control, f32 dtime)
+{
+	m_freecam_yaw = control.yaw;
+	m_freecam_pitch = control.pitch;
+	f32 sideways = control.right - control.left;
+	f32 forward = control.up - control.down;
+	if (!control.left && !control.right)
+		sideways = control.sidew_move_joystick_axis / 32767.f;
+	if (!control.up && !control.down)
+		forward = -control.forw_move_joystick_axis / 32767.f;
+	v3f movement(sideways, control.jump - control.sneak, forward);
+	if (movement.getLengthSQ() > 1.f)
+		movement.normalize();
+	movement.rotateXZBy(control.yaw);
+	m_freecam_position += movement * (8.f * BS * dtime);
+	// Node positions and camera offsets use signed 16-bit coordinates.
+	const f32 bound = MAX_MAP_GENERATION_LIMIT * BS;
+	m_freecam_position.X = rangelim(m_freecam_position.X, -bound, bound);
+	m_freecam_position.Y = rangelim(m_freecam_position.Y, -bound, bound);
+	m_freecam_position.Z = rangelim(m_freecam_position.Z, -bound, bound);
+}
+
 void Camera::update(LocalPlayer* player, f32 frametime, f32 busytime, f32 tool_reload_ratio)
 {
 	// Get player position
@@ -457,7 +486,18 @@ void Camera::update(LocalPlayer* player, f32 frametime, f32 busytime, f32 tool_r
 	v3f my_cp = m_camera_position;
 
 	// Reposition the camera for third person view
-	if (m_camera_mode > CAMERA_MODE_FIRST)
+	if (m_freecam) {
+		// Keep the viewing direction independent of body rotation, including
+		// attachments, head bobbing and third-person front view.
+		m_camera_direction = v3f(0, 0, 1);
+		m_camera_direction.rotateYZBy(m_freecam_pitch);
+		m_camera_direction.rotateXZBy(m_freecam_yaw);
+		abs_cam_up = v3f(0, 1, 0);
+		abs_cam_up.rotateYZBy(m_freecam_pitch);
+		abs_cam_up.rotateXZBy(m_freecam_yaw);
+		my_cp = m_freecam_position;
+		m_camera_position = my_cp;
+	} else if (m_camera_mode > CAMERA_MODE_FIRST)
 	{
 		if (m_camera_mode == CAMERA_MODE_THIRD_FRONT)
 			m_camera_direction *= -1;

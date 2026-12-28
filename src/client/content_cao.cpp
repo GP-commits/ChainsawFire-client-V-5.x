@@ -490,7 +490,7 @@ void GenericCAO::setAttachment(int parent_id, const std::string &bone,
 		m_is_visible = true;
 	} else if (!m_is_local_player) {
 		// Objects attached to the local player should be hidden in first person
-		m_is_visible = !m_attached_to_local ||
+		m_is_visible = !m_attached_to_local || m_client->getCamera()->freecamActive() ||
 			m_client->getCamera()->getCameraMode() != CAMERA_MODE_FIRST;
 		m_force_visible = false;
 	} else {
@@ -1921,7 +1921,8 @@ void GenericCAO::updateMeshCulling()
 	if (!m_is_local_player)
 		return;
 
-	const bool hidden = m_client->getCamera()->getCameraMode() == CAMERA_MODE_FIRST;
+	const bool hidden = !m_client->getCamera()->freecamActive() &&
+			m_client->getCamera()->getCameraMode() == CAMERA_MODE_FIRST;
 
 	if (m_meshnode && m_prop.visual == "upright_sprite") {
 		u32 buffers = m_meshnode->getMesh()->getMeshBufferCount();

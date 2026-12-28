@@ -257,7 +257,7 @@ void ClientEnvironment::step(float dtime)
 			pre_factor = 1.0f + (float)addp / 100.0f;
 		}
 		float speed = pre_factor * speed_diff.getLength();
-		if (speed > tolerance && !player_immortal) {
+		if (speed > tolerance && !player_immortal && !lplayer->nofall) {
 			f32 damage_f = (speed - tolerance) / BS * post_factor;
 			u16 damage = (u16)MYMIN(damage_f + 0.5, U16_MAX);
 			if (damage != 0) {

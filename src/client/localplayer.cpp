@@ -298,6 +298,9 @@ void LocalPlayer::move(f32 dtime, Environment *env, f32 pos_max_d,
 		pos_max_d, m_collisionbox, player_stepheight, dtime,
 		&position, &m_speed, accel_f);
 
+	if (spider && control.jump && result.hit_node_wall && !free_move && !in_liquid)
+		m_speed.Y = std::max(m_speed.Y, movement_speed_climb);
+
 	bool could_sneak = control.sneak && !free_move && !in_liquid &&
 		!is_climbing && physics_override_sneak;
 
@@ -911,6 +914,9 @@ void LocalPlayer::old_move(f32 dtime, Environment *env, f32 pos_max_d,
 	collisionMoveResult result = collisionMoveSimple(env, m_client,
 		pos_max_d, m_collisionbox, player_stepheight, dtime,
 		&position, &m_speed, accel_f);
+
+	if (spider && control.jump && result.hit_node_wall && !free_move && !in_liquid)
+		m_speed.Y = std::max(m_speed.Y, movement_speed_climb);
 
 	// Positition was slightly changed; update standing node pos
 	if (touching_ground)
