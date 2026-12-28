@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <vector>
 #include <set>
 #include <mutex>
+#include <memory>
 
 class MapBlock;
 class ServerEnvironment;

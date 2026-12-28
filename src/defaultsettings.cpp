@@ -91,6 +91,16 @@ void set_default_settings()
 	settings->setDefault("keymap_pitchmove", "KEY_KEY_P");
 	settings->setDefault("keymap_fastmove", "KEY_KEY_J");
 	settings->setDefault("keymap_noclip", "KEY_KEY_H");
+	settings->setDefault("keymap_xray", "KEY_KEY_X");
+	settings->setDefault("keymap_fullbright", "KEY_KEY_U");
+	settings->setDefault("keymap_killaura", "KEY_KEY_G");
+	settings->setDefault("keymap_nofall", "KEY_F7");
+	settings->setDefault("keymap_explored_map", "KEY_KEY_L");
+	settings->setDefault("keymap_mark_chest", "KEY_INSERT");
+	settings->setDefault("keymap_ore_filter", "KEY_DELETE");
+	settings->setDefault("keymap_freecam", "KEY_F9");
+	settings->setDefault("keymap_spider", "KEY_F8");
+	settings->setDefault("keymap_damage", "KEY_KEY_O");
 	settings->setDefault("keymap_hotbar_next", "KEY_KEY_N");
 	settings->setDefault("keymap_hotbar_previous", "KEY_KEY_B");
 	settings->setDefault("keymap_mute", "KEY_KEY_M");

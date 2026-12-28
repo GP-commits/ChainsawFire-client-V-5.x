@@ -60,6 +60,7 @@ struct collisionMoveResult
 
 	bool touching_ground = false;
 	bool collides = false;
+	bool hit_node_wall = false;
 	bool standing_on_object = false;
 	std::vector<CollisionInfo> collisions;
 };

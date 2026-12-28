@@ -562,6 +562,10 @@ collisionMoveResult collisionMoveSimple(Environment *env, IGameDef *gamedef,
 				result.collides = true;
 			}
 
+			if (is_collision && info.type == COLLISION_NODE &&
+					(nearest_collided == COLLISION_AXIS_X || nearest_collided == COLLISION_AXIS_Z))
+				result.hit_node_wall = true;
+
 			info.new_speed = *speed_f;
 			if (info.new_speed.getDistanceFrom(info.old_speed) < 0.1f * BS)
 				is_collision = false;
